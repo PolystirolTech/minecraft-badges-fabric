@@ -62,6 +62,8 @@ public class Polystirolbadgesfabric implements ModInitializer {
 		LuckPerms lp = getLuckPerms();
 		if (lp == null) return;
 		if (!refreshing.add(playerUuid)) return;
+		// Принудительно обновляем кэш при перезаходе игрока
+		cache.remove(playerUuid);
 		getPrefix(playerUuid)
 				.thenCompose(prefix -> applyPrefix(lp, playerUuid, prefix, server))
 				.exceptionally(ex -> {
@@ -70,6 +72,9 @@ public class Polystirolbadgesfabric implements ModInitializer {
 				})
 				.whenComplete((r, ex) -> refreshing.remove(playerUuid));
 	}
+
+	/** Короткий TTL для пустого результата — чтобы быстрее подхватить бэйджик после привязки аккаунта. */
+	private static final int EMPTY_CACHE_SECONDS = 60;
 
 	private CompletableFuture<String> getPrefix(UUID uuid) {
 		Instant now = Instant.now();
@@ -80,7 +85,8 @@ public class Polystirolbadgesfabric implements ModInitializer {
 
 		return fetchPrefix(uuid).thenApply(prefix -> {
 			String safe = sanitizePrefix(prefix);
-			cache.put(uuid, new CachedBadge(safe, now.plusSeconds(config.cacheSeconds())));
+			int ttl = (safe == null || safe.isEmpty()) ? EMPTY_CACHE_SECONDS : config.cacheSeconds();
+			cache.put(uuid, new CachedBadge(safe, now.plusSeconds(ttl)));
 			return safe;
 		});
 	}
@@ -106,6 +112,10 @@ public class Polystirolbadgesfabric implements ModInitializer {
 	}
 
 	private String parsePrefix(String body) {
+		if (body == null || body.isBlank()) return "";
+		String trimmed = body.trim();
+		// FastAPI returns JSON "null" when Optional[Badge] is None
+		if ("null".equalsIgnoreCase(trimmed)) return "";
 		try {
 			JsonObject obj = GSON.fromJson(body, JsonObject.class);
 			// API sample: { "unicode_char": "…" }
@@ -123,7 +133,8 @@ public class Polystirolbadgesfabric implements ModInitializer {
 		} catch (JsonSyntaxException ignored) {
 			// fall back to raw body
 		}
-		return body.trim();
+		// пустой объект или нераспознанный формат — без бэйджика
+		return "";
 	}
 
 	/**
